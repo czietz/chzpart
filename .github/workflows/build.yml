@@ -118,7 +118,7 @@ jobs:
       run: choco install unzip --yes --no-progress
     - name: Install Nim
         # pin to a specific commit for safety
-      uses: jiro4989/setup-nim-action@cb1fc1270b117457dd0d9f610ec981fad3369cec
+      uses: jiro4989/setup-nim-action@d5fffd831439fcc5fe9a988ef60e2302641984ec
       with:
         nim-version: 'stable'  # or '2.x', '2.0.x', '2.2.0', 'devel'
         repo-token: ${{ secrets.GITHUB_TOKEN }}
@@ -144,7 +144,7 @@ jobs:
     steps:
 
     - uses: actions/checkout@v6
-    - uses: actions/download-artifact@v6
+    - uses: actions/download-artifact@v8
       with:
         path: binaries
         merge-multiple: true
