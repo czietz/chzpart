@@ -114,6 +114,8 @@ jobs:
     - uses: actions/checkout@v6
       with:
         fetch-depth: 0
+    - name: Install unzip
+      run: choco install unzip --yes --no-progress
     - name: Install Nim
         # pin to a specific commit for safety
       uses: jiro4989/setup-nim-action@cb1fc1270b117457dd0d9f610ec981fad3369cec
