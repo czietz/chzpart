@@ -404,6 +404,7 @@ const
     DOSPart_FAT16: DOSPart_ID = 0x06
     DOSPart_Extended: DOSPart_ID = 0x05
     DOSPart_Protective: DOSPart_ID = 0xee
+    DOSPart_FAT32: DOSPart_ID = 0x0c
 
 func fillDOSPart(p: var DOSPart, start: int, length: int, partID: Option[UnionPart_ID]) =
     p.part_id = (if partID.isSome: partID.get().m else: DOSPart_FAT16)
@@ -418,6 +419,7 @@ const
     AtariPart_FAT16: AtariPart_ID = toArr("BGM")
     AtariPart_FAT16_small: AtariPart_ID = toArr("GEM")   # less than 16 MB
     AtariPart_Extended: AtariPart_ID = toArr("XGM")
+    AtariPart_FAT32: AtariPart_ID = toArr("F32")
 
 func fillAtariPart(p: var AtariPart, start: int, length: int, partID: Option[UnionPart_ID]) =
     p.active = 1
@@ -651,7 +653,7 @@ proc createGPT(unit: int, parts: var openArray[Partition], diskSize: int, bytesw
     fillDOSPart(m.parttable[0], start=1, length=diskSize-1, partID=mkPartID(DOSPart_Protective))
     diskWrite(unit, 0, cast[Sector](m), byteswap)
 
-### FAT FILE SYSTEM CODE ###
+### FAT16 FILE SYSTEM CODE ###
 
 type
     FATBoot {.packed.} = object
@@ -794,6 +796,173 @@ proc createFAT16(unit: int, part: Partition, tos: Option[TOSSupport], hdacsist: 
     # write boot sectors
     let s = cast[Sector](b)
     partWrite(0, s)
+
+
+### FAT32 FILE SYSTEM CODE ###
+
+const
+    ## Taken from "Microsoft FAT Specification", August 30 2005
+    ##
+    ## FAT32 cluster size table. Includes entries for disks smaller than
+    ## 512 MB, although typically only those for disks >= 512 MB are used.
+    ##
+    ## Use the first entry whose `diskSize` is >= the size of the disk.
+    ## Requires BPB_RsvdSecCnt = 32 and BPB_NumFATs = 2. Other values may
+    ## require changing the first entry, otherwise the cluster count may be
+    ## too low for FAT32.
+    DskTableFat32 = [
+        (partSize: 66_600'u32, spc: 0'u8),   # up to 32.5 MB, 0 trips an error
+        (532_480'u32,               1'u8),   # up to 260 MB, 0.5k cluster
+        (16_777_216'u32,            8'u8),   # up to 8 GB,   4k cluster
+        (33_554_432'u32,           16'u8),   # up to 16 GB,  8k cluster
+        (67_108_864'u32,           32'u8),   # up to 32 GB,  16k cluster
+        (0xFFFF_FFFF'u32,          64'u8)    # over 32 GB,   32k cluster
+    ]
+
+type
+    FAT32Boot {.packed.} = object
+        bootjmp:    array[3,uint8] = [0xeb, 0x58, 0x90]
+        oemname:    array[8,char] = toArr("CHZPT5.0")
+        bps:        uint16 = SectSize
+        spc:        uint8 = 0
+        reserved:   uint16 = 32
+        numfat:     uint8 = 2
+        numroot:    uint16 = 0
+        numsect:    uint16 = 0
+        mediatype:  uint8 = 0xF8
+        spf:        uint16 = 0
+        spt:        uint16 = CHSSectorsPerTrack
+        numhead:    uint16 = CHSNumberOfHeads-1
+        hidden32:   uint32
+        numsect32:  uint32 = 0
+        fat32sect:  uint32
+        extflags:   uint16 = 0
+        fsver:      uint16 = 0
+        rootclus:   uint32 = 2
+        fsinfo:     uint16 = 1
+        bkbootsec:  uint16 = 6
+        filler1:    array[12,uint8]
+        disknum:    uint8 = 0x80
+        dirty:      uint8 = 0
+        extsig:     uint8 = 0x29
+        volid32:    uint32
+        volname:    array[11,char] = toArr("NO NAME    ")
+        fstype:     array[8,char] = toArr("FAT32   ")
+        filler2:    array[420,uint8]
+        magic:      array[2,uint8] = [0x55, 0xaa]
+
+    FAT32FsInfo {.packed.} = object
+        leadsig:    uint32 = 0x41615252'u32
+        filler1:    array[480,char]
+        strucsig:   uint32 = 0x61417272'u32
+        freecount:  uint32 = 0xFFFFFFFF'u32     # unknown
+        nxtfree:    uint32 = 3                  # cluster 2 is root, 3 is free
+        filler2:    array[12,char]
+        trailsig:   uint32 = 0xAA550000'u32
+
+proc createFAT32(unit: int, part: Partition, byteswap: bool) =
+
+    template partWrite(relativeSectNum: int, sectData: Sector) =
+        diskWrite(unit, relativeSectNum, sectData, byteswap, some(part))
+
+    var b = FAT32Boot()
+    var f = FAT32FsInfo()
+
+    # find the cluster size from the table
+    for entry in DskTableFat32:
+        if uint32(part.length) <= entry.partSize:
+            b.spc = entry.spc
+            break
+
+    doAssert(b.spc > 0, "partition too small for FAT32")
+
+    # fill in total number of sectors
+    b.numsect32 = uint32(part.length)
+
+    # fill in hidden sectors (physical! sectors before partition start)
+    b.hidden32 = uint32(part.start)
+
+    # FAT size calculation in physical! sectors (formulas taken from MS FAT spec)
+    let rootdirsect = 0 # in FAT32 root directory is like any other directory, not special
+    let tmpval1 = part.length - int(b.reserved) - rootdirsect
+    # + numfat is compensates for the fact that the FAT itself takes away sectors
+    let tmpval2 = ((256 * int(b.spc)) + int(b.numfat)) div 2
+    let fatsz = (tmpval1 + (tmpval2-1)) div tmpval2
+    b.fat32sect = uint32(fatsz)
+
+    # calculate total number of clusters
+    let datasec = tmpval1 - int(b.numfat) * fatsz
+    let numclus = datasec div int(b.spc)
+    f.freecount = uint32(numclus - 1) # one cluster used for root dir
+
+    # TODO: fill volume ID according to spec with creation date
+    b.volid32 = rand(uint32)
+
+    # create FATs in physical sectors
+    var fat: Sector
+    let realfatsz = int(b.fat32sect)
+    let fat1start = int(b.reserved)
+    let fat2start = fat1start + int(b.fat32sect)
+    var rootdirstart = fat2start # updated later!
+    # reserved cluster 0
+    fat[0] = b.mediatype
+    fat[1] = 0xff
+    fat[2] = 0xff
+    fat[3] = 0x0f
+    # reserved cluster 1
+    fat[4] = 0xff
+    fat[5] = 0xff
+    fat[6] = 0xff
+    fat[7] = 0x0f
+    # root directory cluster 2
+    fat[8] = 0xff
+    fat[9] = 0xff
+    fat[10] = 0xff
+    fat[11] = 0x0f
+    partWrite(fat1start, fat)
+    for k in 1 ..< realfatsz:
+        partWrite(fat1start+k, zeroSector)
+    if b.numfat == 2:
+        rootdirstart = fat2start + realfatsz
+        partWrite(fat2start, fat)
+        for k in 1 ..< realfatsz:
+            partWrite(fat2start+k, zeroSector)
+
+    # zero root directory: one cluster
+    for k in 0 ..< int(b.spc):
+        partWrite(rootdirstart+k, zeroSector)
+
+    # convert all fields to littleEndian
+    littleEndian16(addr b.bps, addr b.bps)
+    littleEndian16(addr b.reserved, addr b.reserved)
+    littleEndian16(addr b.spt, addr b.spt)
+    littleEndian16(addr b.numhead, addr b.numhead)
+    littleEndian16(addr b.fsinfo, addr b.fsinfo)
+    littleEndian16(addr b.bkbootsec, addr b.bkbootsec)
+
+    littleEndian32(addr b.hidden32, addr b.hidden32)
+    littleEndian32(addr b.numsect32, addr b.numsect32)
+    littleEndian32(addr b.fat32sect, addr b.fat32sect)
+    littleEndian32(addr b.rootclus, addr b.rootclus)
+    littleEndian32(addr b.volid32, addr b.volid32)
+
+    littleEndian32(addr f.leadsig, addr f.leadsig)
+    littleEndian32(addr f.strucsig, addr f.strucsig)
+    littleEndian32(addr f.freecount, addr f.freecount)
+    littleEndian32(addr f.nxtfree, addr f.nxtfree)
+    littleEndian32(addr f.trailsig, addr f.trailsig)
+
+    # write fsinfo sectors
+    let s2 = cast[Sector](f)
+    partWrite(1, s2)
+    partWrite(7, s2)
+
+    # write boot sectors
+    let s = cast[Sector](b)
+    partWrite(0, s)
+    partWrite(6, s)
+
+
 
 ### MAIN FUNCTION CODE ###
 
@@ -981,6 +1150,9 @@ else:
 for k, part in parts.pairs:
     if part.partID.isNone:
         createFAT16(unit, part, tosType, hdAcsiST, swapBytes)
+    elif (part.partID.get().kind == TypeDOS and part.partID.get().m == DOSPart_FAT32) or
+         (part.partID.get().kind == TypeAtari and part.partID.get().a == AtariPart_FAT32):
+        createFAT32(unit, part, swapBytes)
     else:
         echo fmt"Not initializing custom partition #{k+1} (ID: {part.partID.get()})"
 

@@ -9,7 +9,7 @@ The **CHZ Atari Disk Partitioning Tool** is an interactive utility for partition
 * **Directly on Atari systems** (real hardware or emulators) that provide XHDI support
 * **On non-Atari systems** (such as modern PCs) using disk image files
 
-The tool allows you to create a new partition layout and initialize partitions with a FAT16 file system suitable for Atari systems.
+The tool allows you to create a new partition layout and initialize partitions with a FAT file system suitable for Atari systems.
 
 ⚠️ **Warning:** Partitioning a disk or disk image will **irreversibly erase all existing data** on it.
 
@@ -174,7 +174,9 @@ When run in *expert mode*, optionally enter an ID (type) for each partition.
 
 Just press Enter to use the default ID for a FAT16 file system.
 
-⚠️ The tool does not create a file system on partitions with user-selected IDs. After partitioning, use a suitable tool to create the file system. For example, `mkfatfs`, `mke2fs` or `minit` under FreeMiNT. 
+If you enter the ID for FAT32, (`0c` for MS-DOS partitions, `F32`  for Atari partitions), the tools creates a FAT32 file system instead of a FAT16 file system.
+
+⚠️ The tool does not create a file system on partitions with user-selected IDs besides FAT32. After partitioning, use a suitable tool to create the file system. For example, `mke2fs` or `minit` under FreeMiNT. 
 
 ---
 
@@ -195,7 +197,7 @@ When confirmed, the program will:
 
 1. Create a new partition table
 2. Initialize each partition
-3. Create a **FAT16 file system** on each partition
+3. Create a **FAT file system** on each partition
    (unless a custom partition ID has been assigned in *expert mode*)
 
 A progress message is shown while the disk is being partitioned.
@@ -207,8 +209,9 @@ A progress message is shown while the disk is being partitioned.
 * Atari partitions (supported by EmuTOS and Atari TOS) are limited to **256, 512 or 1024 MiB** depending on the version of Atari TOS.
 * MS-DOS and GPT partitions (supported by EmuTOS, too) are limited to **2047 MiB**
 * Hybrid “TOS & Windows” partitioning schemes are deliberately not supported as they tend to cause subtle incompatibilities, e.g., on Linux
-* **FAT16** is used for maximum compatibility
-* Other file systems (ext2, FAT32, …) must be created with separate tools
+* By default **FAT16** is used for maximum compatibility
+* In expert mode **FAT32** file systems can also be created, which need a suitable OS (MiNT, MagiC) or a FAT32 driver on the Atari
+* Other file systems (ext2, Minix …) must be created with separate tools
 * The tool is intended for **initial disk setup**, not resizing existing partitions
 
 ---
