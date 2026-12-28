@@ -258,7 +258,8 @@ type
         length: int
         partID: Option[UnionPart_ID] = none(UnionPart_ID)
 
-var zeroSector: Sector
+const sizeZero = 8
+var zeroBuffer: array[sizeZero, Sector]
 
 when useDiskImage:
 
@@ -348,6 +349,38 @@ proc diskWrite(unit: int, sectNum: int, sectData: Sector, byteswap: bool, partit
         let retval = XHReadWrite(cushort(unit), 0, cushort(rwflag), culong(realSectNum), 1, addr realSectData)
         if retval != 0:
             raise newException(IOError, "could not write to disk")
+
+proc diskZero(unit: int, sectNum: int, sectCount: int, partition: Option[Partition] = none(Partition)) =
+
+    var realSectNum: int
+    var remaining = sectCount
+
+    if partition.isSome:
+        let part = partition.get()
+        realSectNum = sectNum + part.start
+        doAssert(sectNum+sectCount <= part.length, "attempted to write outside of partition")
+    else:
+        realSectNum = sectNum
+
+    when useDiskImage:
+        # write to file
+        let tmpFile = open(params[0], mode = fmReadWriteExisting)
+        tmpFile.setFilePos(realSectNum * SectSize)
+        while remaining > 0:
+            let numWrite = if remaining > sizeZero: sizeZero else: remaining
+            let numWritten = tmpFile.writeBuffer(addr zeroBuffer, numWrite * SectSize)
+            if numWritten != numWrite * SectSize:
+                raise newException(IOError, "could not write to file")
+            remaining = remaining - numWrite
+        tmpFile.close()
+    else: # not useDiskImage
+        while remaining > 0:
+            let numWrite = if remaining > sizeZero: sizeZero else: remaining
+            let retval = XHReadWrite(cushort(unit), 0, 1, culong(realSectNum), cushort(numWrite), addr zeroBuffer)
+            if retval != 0:
+                raise newException(IOError, "could not write to disk")
+            remaining = remaining - numWrite
+            realSectNum = realSectNum + numWrite
 
 ### PARTITON TABLE CODE ###
 
@@ -684,6 +717,8 @@ proc createFAT16(unit: int, part: Partition, tos: Option[TOSSupport], hdacsist: 
 
     template partWrite(relativeSectNum: int, sectData: Sector) =
         diskWrite(unit, relativeSectNum, sectData, byteswap, some(part))
+    template partZero(relativeSectNum: int, sectCount: int) =
+        diskZero(unit, relativeSectNum, sectCount, some(part))
 
     # whether to create Atari-compatible file system
     let atari = tos.isSome()
@@ -768,17 +803,15 @@ proc createFAT16(unit: int, part: Partition, tos: Option[TOSSupport], hdacsist: 
     fat[2] = 0xff
     fat[3] = 0xff
     partWrite(fat1start, fat)
-    for k in 1 ..< realfatsz:
-        partWrite(fat1start+k, zeroSector)
+    partZero(fat1start+1, realfatsz-1)
+
     if b.numfat == 2:
         rootdirstart = fat2start + realfatsz
         partWrite(fat2start, fat)
-        for k in 1 ..< realfatsz:
-            partWrite(fat2start+k, zeroSector)
+        partZero(fat2start+1, realfatsz-1)
 
     # zero root directory
-    for k in 0 ..< rootdirsect:
-        partWrite(rootdirstart+k, zeroSector)
+    partZero(rootdirstart, rootdirsect)
 
     # convert all fields to littleEndian
     littleEndian16(addr b.bps, addr b.bps)
@@ -864,6 +897,8 @@ proc createFAT32(unit: int, part: Partition, byteswap: bool) =
 
     template partWrite(relativeSectNum: int, sectData: Sector) =
         diskWrite(unit, relativeSectNum, sectData, byteswap, some(part))
+    template partZero(relativeSectNum: int, sectCount: int) =
+        diskZero(unit, relativeSectNum, sectCount, some(part))
 
     var b = FAT32Boot()
     var f = FAT32FsInfo()
@@ -920,17 +955,15 @@ proc createFAT32(unit: int, part: Partition, byteswap: bool) =
     fat[10] = 0xff
     fat[11] = 0x0f
     partWrite(fat1start, fat)
-    for k in 1 ..< realfatsz:
-        partWrite(fat1start+k, zeroSector)
+    partZero(fat1start+1, realfatsz-1)
+
     if b.numfat == 2:
         rootdirstart = fat2start + realfatsz
         partWrite(fat2start, fat)
-        for k in 1 ..< realfatsz:
-            partWrite(fat2start+k, zeroSector)
+        partZero(fat2start+1, realfatsz-1)
 
     # zero root directory: one cluster
-    for k in 0 ..< int(b.spc):
-        partWrite(rootdirstart+k, zeroSector)
+    partZero(rootdirstart, int(b.spc))
 
     # convert all fields to littleEndian
     littleEndian16(addr b.bps, addr b.bps)
@@ -1014,7 +1047,7 @@ when useDiskImage:
 
         let tmpFile = open(params[0], mode = fmWrite)
         tmpFile.setFilePos(fileSize - SectSize)
-        let numWritten = tmpFile.writeBuffer(addr zeroSector, SectSize)
+        let numWritten = tmpFile.writeBuffer(addr zeroBuffer, SectSize)
         if numWritten != SectSize:
             raise newException(IOError, "could not write to file")
         tmpFile.close()
