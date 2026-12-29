@@ -470,6 +470,23 @@ func fillAtariPart(p: var AtariPart, start: int, length: int, partID: Option[Uni
     bigEndian32(addr p.lba_start, addr p.lba_start)
     bigEndian32(addr p.lba_size, addr p.lba_size)
 
+template checksum(m: untyped): untyped =
+    let MBR2 = cast[array[256,uint16]](m)
+    var sum: uint16 = 0
+    for k in MBR2:
+        var word: uint16
+        bigEndian16(addr word, addr k)
+        sum = sum + word
+    sum
+
+# choose MBR signature so that the checksum does not make it bootable
+proc makeMBRUnbootable(m: var DOSMBR) =
+    while true:
+        m.signature = rand(uint32)    # don't bother with endianness
+        let sum = checksum(m)
+        if sum != 0x1234:
+            break
+
 proc createMBR(unit: int, parts: var openArray[Partition], diskSize: int, tos: Option[TOSSupport], byteswap: bool) =
 
     var MBR: Sector
@@ -486,7 +503,7 @@ proc createMBR(unit: int, parts: var openArray[Partition], diskSize: int, tos: O
     if not atari:
         # DOS-style
         var m = DOSMBR()
-        m.signature = rand(uint32)    # don't bother with endianness
+
         for k in 0 ..< numPrimary:
             fillDOSPart(m.parttable[k], start=parts[k].start, length=parts[k].length,
                         partID = parts[k].partID)
@@ -495,6 +512,7 @@ proc createMBR(unit: int, parts: var openArray[Partition], diskSize: int, tos: O
             fillDOSPart(m.parttable[3], start=parts[3].start, length=diskSize - parts[3].start,
                         partID=mkPartID(DOSPart_Extended))
 
+        makeMBRUnbootable(m)
         MBR = cast[Sector](m)
     else:
         # Atari-style
@@ -510,12 +528,7 @@ proc createMBR(unit: int, parts: var openArray[Partition], diskSize: int, tos: O
                           partID=mkPartID(AtariPart_Extended))
 
         # calculate checksum so that MBR is NOT bootable
-        let MBR2 = cast[array[256,uint16]](m)
-        var sum: uint16 = 0
-        for k in MBR2:
-            var word: uint16
-            bigEndian16(addr word, addr k)
-            sum = sum + word
+        let sum = checksum(m)
         m.checksum = 0xFFFF'u16 - sum   # 0x1234 would make it bootable
         bigEndian16(addr m.checksum, addr m.checksum)
 
@@ -689,6 +702,7 @@ proc createGPT(unit: int, parts: var openArray[Partition], diskSize: int, bytesw
     # protective MBR
     var m = DOSMBR()
     fillDOSPart(m.parttable[0], start=1, length=diskSize-1, partID=mkPartID(DOSPart_Protective))
+    makeMBRUnbootable(m)
     diskWrite(unit, 0, cast[Sector](m), byteswap)
 
 ### FAT16 FILE SYSTEM CODE ###
