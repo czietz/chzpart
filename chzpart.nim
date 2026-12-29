@@ -811,6 +811,9 @@ proc createFAT16(unit: int, part: Partition, tos: Option[TOSSupport], hdacsist: 
     fat[1] = 0xff
     fat[2] = 0xff
     fat[3] = 0xff
+    # zero out sectors until FAT start
+    partZero(0, fat1start)
+    # write FAT
     partWrite(fat1start, fat)
     partZero(fat1start+1, realfatsz-1)
 
@@ -963,6 +966,9 @@ proc createFAT32(unit: int, part: Partition, byteswap: bool) =
     fat[9] = 0xff
     fat[10] = 0xff
     fat[11] = 0x0f
+    # zero out sectors until FAT start
+    partZero(0, fat1start)
+    # write FAT
     partWrite(fat1start, fat)
     partZero(fat1start+1, realfatsz-1)
 
