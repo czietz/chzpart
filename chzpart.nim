@@ -139,6 +139,11 @@ func `$`(p: UnionPart_ID): string {.used.} =
         else:
             result = ""
 
+template isFAT32(part: Option[UnionPart_ID]): bool =
+    (part.isSome()) and
+    ((part.get().kind == TypeDOS and part.get().m == DOSPart_FAT32) or
+     (part.get().kind == TypeAtari and part.get().a == AtariPart_FAT32))
+
 ### MENU CODE ###
 
 type
@@ -259,7 +264,7 @@ type
         partID: Option[UnionPart_ID] = none(UnionPart_ID)
 
 const sizeZero = 8
-var zeroBuffer: array[sizeZero, Sector]
+var zeroBuffer {.align(2).}: array[sizeZero, Sector]
 
 when useDiskImage:
 
@@ -419,7 +424,7 @@ type
 # Atari does not care about CHS, but some disk editing tools might complain
 # if the CHS values don't look sensible
 const CHSSectorsPerTrack = 63 # maximum permitted value
-const CHSNumberOfHeads = 256 # maximum permitted value
+const CHSNumberOfHeads = 255 # maximum permitted value
 func LBA2CHS(lba: int): array[3,uint8] =
     let Temp = lba div CHSSectorsPerTrack
     let Sector = (lba mod CHSSectorsPerTrack) + 1
@@ -701,7 +706,7 @@ type
         mediatype:  uint8 = 0xF8
         spf:        uint16
         spt:        uint16 = CHSSectorsPerTrack
-        numhead:    uint16 = CHSNumberOfHeads-1
+        numhead:    uint16 = CHSNumberOfHeads
         hidden32:   uint32
         numsect32:  uint32 = 0
         disknum:    uint8 = 0x80
@@ -761,6 +766,10 @@ proc createFAT16(unit: int, part: Partition, tos: Option[TOSSupport], hdacsist: 
 
     # fill in hidden sectors (physical! sectors before partition start)
     b.hidden32 = uint32(part.start)
+
+    # make sure root directory is always at least one logical sector
+    if int(b.numroot) * 32 < int(b.bps):
+        b.numroot = b.bps div 32
 
     # FAT size calculation in physical! sectors (formulas taken from MS FAT spec)
     let rootdirsect = ((int(b.numroot) * 32) + (SectSize - 1)) div SectSize
@@ -865,7 +874,7 @@ type
         mediatype:  uint8 = 0xF8
         spf:        uint16 = 0
         spt:        uint16 = CHSSectorsPerTrack
-        numhead:    uint16 = CHSNumberOfHeads-1
+        numhead:    uint16 = CHSNumberOfHeads
         hidden32:   uint32
         numsect32:  uint32 = 0
         fat32sect:  uint32
@@ -1148,8 +1157,10 @@ for k in 1..numPart:
             maxSize = maxSizeTOS[tosType.get()]
         if ((partType == TypeDOS) or (partType == TypeGPT)) and (maxSize > 2047):
             maxSize = 2047
+        if hdAcsiST and (maxSize > 1023):   # otherwise the file system will have too many clusters
+            maxSize = 1023
 
-    let sizeChoice = getNumber("Size of " & partWord & " partition in MiB", minSize, maxSize)
+    let sizeChoice = getNumber("Size of " & partWord & " partition in MiB", if isFAT32(part.partID): 33 else: minSize, maxSize)
     if sizeChoice.isNone:
         quit(1)
     var sizeSect = sizeChoice.get() * SectPerMiB
@@ -1183,8 +1194,7 @@ else:
 for k, part in parts.pairs:
     if part.partID.isNone:
         createFAT16(unit, part, tosType, hdAcsiST, swapBytes)
-    elif (part.partID.get().kind == TypeDOS and part.partID.get().m == DOSPart_FAT32) or
-         (part.partID.get().kind == TypeAtari and part.partID.get().a == AtariPart_FAT32):
+    elif isFAT32(part.partID):
         createFAT32(unit, part, swapBytes)
     else:
         echo fmt"Not initializing custom partition #{k+1} (ID: {part.partID.get()})"
