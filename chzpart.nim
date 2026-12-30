@@ -1186,9 +1186,8 @@ for k in 1..numPart:
     var sizeSect = sizeChoice.get() * SectPerMiB
 
     if (partType == TypeAtari) and (sizeChoice.get() == maxSizeTOS[tosType.get()]):
-        # a TOS partition can have max. 64 sectors per cluster
-        # need to subtract two clusters to reach the absolute maximum size
-        sizeSect = sizeSect - 128
+        # keep the partition size slightly below the max to avoid corner cases
+        sizeSect = sizeSect - 256
 
     part.start = startPart
     part.length = sizeSect
